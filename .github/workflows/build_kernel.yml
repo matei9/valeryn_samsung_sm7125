@@ -1,48 +1,116 @@
 name: Build Valeryn kernel
 
 on:
+  schedule:
+    - cron: '0 8 * * 1'
+      timezone: Europe/Bucharest
   workflow_dispatch:
     inputs:
+      build_a52q:
+        description: 'Build for Galaxy A52 (a52q)'
+        type: boolean
+        default: true
+      build_a72q:
+        description: 'Build for Galaxy A72 (a72q)'
+        type: boolean
+        default: true
       release:
         description: 'Upload release'
         type: boolean
         required: true
-        default: false
+        default: true
       changelog:
         description: 'Changelog'
         type: string
         required: false
 
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  prepare:
+  sync:
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       release_ts: ${{ steps.ts.outputs.release_ts }}
+      source_sha: ${{ steps.pin.outputs.source_sha }}
+      ksu_sha: ${{ steps.pin.outputs.ksu_sha }}
+      targets: ${{ steps.devices.outputs.targets }}
 
     steps:
+      - name: Select devices
+        id: devices
+        env:
+          A52Q: ${{ github.event_name == 'schedule' || inputs.build_a52q }}
+          A72Q: ${{ github.event_name == 'schedule' || inputs.build_a72q }}
+        run: |
+          targets=()
+          if [[ "$A52Q" == true ]]; then targets+=(a52q); fi
+          if [[ "$A72Q" == true ]]; then targets+=(a72q); fi
+          if [[ ${#targets[@]} -eq 0 ]]; then
+            echo "::error::Select at least one device."
+            exit 1
+          fi
+          printf '%s\n' "${targets[@]}" | jq -R . | jq -scr '"targets=\(.)"' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Update and push BakaSU pin
+        id: pin
+        run: |
+          git submodule update --init --remote -- KernelSU
+          sha="$(git -C KernelSU rev-parse HEAD)"
+          if [[ "$sha" != "$(git rev-parse HEAD:KernelSU)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- KernelSU
+            git commit -m "BakaSU: update to upstream (${sha:0:8})"
+            git push origin "HEAD:$GITHUB_REF"
+          fi
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "ksu_sha=$sha" >> "$GITHUB_OUTPUT"
+
       - id: ts
         run: |
           echo "release_ts=$(date +'%Y%m%d-%H%M%S')" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: prepare
+    needs: sync
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: [a52q, a72q]
+        target: ${{ fromJSON(needs.sync.outputs.targets) }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.sync.outputs.source_sha }}
           submodules: true
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install build tools
         run: |
+          sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            bc \
+            bison \
+            cpio \
+            flex \
+            kmod \
+            libssl-dev \
+            python3 \
             git \
             curl \
             unzip \
@@ -73,19 +141,21 @@ jobs:
           cp out/include/config/kernel.release kernel.release-${{ matrix.target }}
 
       - name: Upload build artifact
-        if: github.event.inputs.release
         uses: actions/upload-artifact@v7
         with:
           name: kernel-${{ matrix.target }}
+          if-no-files-found: error
           path: |
             boot-${{ matrix.target }}.img
             dtbo-${{ matrix.target }}.img
             kernel.release-${{ matrix.target }}
 
   release:
-    if: github.event.inputs.release
-    needs: [prepare, build]
+    if: inputs.release || github.event_name == 'schedule'
+    needs: [sync, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/download-artifact@v8
@@ -99,25 +169,32 @@ jobs:
           find artifacts -type f
 
       - name: Generate release version
+        env:
+          SOURCE_SHA: ${{ needs.sync.outputs.source_sha }}
+          KSU_SHA: ${{ needs.sync.outputs.ksu_sha }}
+          CHANGELOG: ${{ inputs.changelog }}
         run: |
           : > version.txt
-          echo "**Kernel version:** $(cat artifacts/kernel.release-a52q)  " >> version.txt
+          for version in artifacts/kernel.release-*; do
+            printf '**Kernel version (%s):** %s\n' "${version##*-}" "$(cat "$version")" >> version.txt
+          done
           echo >> version.txt
-          echo "**Kernel source:** [${{ github.sha }}](https://github.com/frstprjkt/valeryn_samsung_sm7125/tree/${{ github.sha }})" >> version.txt
+          echo "**Kernel source:** [$SOURCE_SHA](https://github.com/$GITHUB_REPOSITORY/tree/$SOURCE_SHA)" >> version.txt
+          echo "**BakaSU:** [$KSU_SHA](https://github.com/Baka-SU/BakaSU/commit/$KSU_SHA)" >> version.txt
 
-          if [ -n "${{ github.event.inputs.changelog }}" ]; then
+          if [ -n "$CHANGELOG" ]; then
             echo >> version.txt
             echo "**Changelog:**" >> version.txt
             echo >> version.txt
-            printf "%b\n" "${{ github.event.inputs.changelog }}" >> version.txt
+            printf "%s\n" "$CHANGELOG" >> version.txt
           fi
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
         with:
           body_path: version.txt
-          tag_name: "${{ needs.prepare.outputs.release_ts }}"
-          name: "ValerynKernel-${{ needs.prepare.outputs.release_ts }}"
+          tag_name: "BakaSU-${{ needs.sync.outputs.release_ts }}"
+          target_commitish: ${{ needs.sync.outputs.source_sha }}
+          name: "ValerynKernel-BakaSU-${{ needs.sync.outputs.release_ts }}"
           files: artifacts/*.img
+          fail_on_unmatched_files: true
