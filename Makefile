@@ -1258,6 +1258,11 @@ PHONY += $(vmlinux-dirs)
 $(vmlinux-dirs): prepare scripts
 	$(Q)$(MAKE) $(build)=$@ need-builtin=1
 
+ifneq ($(CONFIG_KSU),)
+# BakaSU includes generated headers from init and SELinux.
+drivers: init security
+endif
+
 define filechk_kernel.release
 	echo "$(KERNELVERSION)$$($(CONFIG_SHELL) $(srctree)/scripts/setlocalversion $(srctree))"
 endef
