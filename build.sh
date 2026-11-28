@@ -8,25 +8,17 @@ usage() {
 }
 
 case "${1:-}" in
-    a52q|a72q)
-        DEVICE_NAME="$1"
-        ;;
+    a52q|a72q) DEVICE_NAME="$1" ;;
     --regen)
         [ "$#" -eq 1 ] || { usage >&2; exit 1; }
         DEVICE_NAME=
         ;;
-    -h|--help)
-        usage
-        exit 0
-        ;;
-    *)
-        usage >&2
-        exit 1
-        ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 1 ;;
 esac
 shift
 
-# Local configuration modes adapted from notfleshka's build.sh on baka/17.0.
+# Local configuration and AK3 packaging adapted from notfleshka's build.sh on baka/17.0.
 DO_MENUCONFIG=0
 CONFIG_ONLY=0
 for arg do
@@ -40,17 +32,15 @@ done
 ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT_DIR"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
+case "$OUT_DIR" in
+    /*) ;;
+    *) OUT_DIR="$ROOT_DIR/$OUT_DIR" ;;
+esac
 
 readonly DEFCONFIG="vendor/atoll-sec-perf_defconfig"
 readonly LLVM_BIN="${LLVM_BIN:-$ROOT_DIR/llvm-aosp/bin}"
-readonly MKBOOTIMG="$ROOT_DIR/mkbootimg/mkbootimg.py"
-
-log() {
-    echo
-    echo "-----------------------------------------------"
-    echo "$1"
-    echo "-----------------------------------------------"
-}
+readonly AK3_URL="https://github.com/notfleshka/AnyKernel3-A52-A72"
+readonly AK3_REV="3904ab7280991aff8b9df34de8ec469b4a8396dd"
 
 kmake() {
     make ARCH=arm64 O="$OUT_DIR" LLVM=1 "$@"
@@ -70,80 +60,52 @@ configure_kernel() {
     if [ "$DO_MENUCONFIG" -eq 1 ]; then
         kmake menuconfig
     fi
+    # Keep stealth filesystem redirection out of these packages.
+    scripts/config --file "$OUT_DIR/.config" --disable NOMOUNT
+    kmake olddefconfig
 }
 
-build_dtbo() {
-    log "Building dtbo.img..."
-
-    DTBO_FILES=$(find \
-        "$OUT_DIR/arch/arm64/boot/dts/samsung" \
-        -name "atoll-sec-${DEVICE_NAME}-eur-overlay-*.dtbo")
-
-    [ -n "$DTBO_FILES" ] || {
-        echo "No DTBO files found!"
+build_dtbo() (
+    output="$1"
+    cd "$OUT_DIR/arch/arm64/boot/dts/samsung"
+    set -- atoll-sec-"${DEVICE_NAME}"-eur-overlay-*.dtbo
+    [ -f "$1" ] || {
+        echo "No DTBO files found for $DEVICE_NAME." >&2
         exit 1
     }
+    "$ROOT_DIR/tools/mkdtimg" create "$output" --page_size=4096 "$@"
+)
 
-    "$ROOT_DIR/tools/mkdtimg" create \
-        "$OUT_DIR/dtbo.img" \
-        --page_size=4096 \
-        $DTBO_FILES
+package_ak3() (
+    boot_dir="$OUT_DIR/arch/arm64/boot"
+    kernel_release=$(cat "$OUT_DIR/include/config/kernel.release")
+    zip_name="ValerynKernel-${DEVICE_NAME}-${kernel_release}-$(date -u +%Y%m%d-%H%M%S).zip"
+    stage=$(mktemp -d "$OUT_DIR/anykernel.XXXXXX")
+    trap 'rm -r -- "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
 
-    mv "$OUT_DIR/dtbo.img" "dtbo-${DEVICE_NAME}.img"
-}
+    git init -q "$stage"
+    git -C "$stage" fetch -q --depth=1 "$AK3_URL" "$AK3_REV"
+    git -C "$stage" checkout -q --detach FETCH_HEAD
 
-build_boot() {
-    log "Building boot.img..."
-
-    readonly HEADER_VERSION="2"
-    readonly OS_VERSION="16.0.0"
-    readonly OS_SPL="$(date +%Y-%m)"
-
-    readonly KERNEL_OUT="$OUT_DIR/arch/arm64/boot/Image"
-    readonly RAMDISK="$ROOT_DIR/boot/ramdisk-${DEVICE_NAME}"
-    readonly DTB_OUT="$OUT_DIR/arch/arm64/boot/dts/qcom/atoll-ab-idp.dtb"
-
-    readonly PAGESIZE="4096"
-    readonly BASE="0x00000000"
-    readonly KERNEL_OFFSET="0x00008000"
-    readonly RAMDISK_OFFSET="0x02000000"
-    readonly SECOND_OFFSET="0x00000000"
-    readonly TAGS_OFFSET="0x01e00000"
-    readonly DTB_OFFSET="0x01f00000"
-
-    readonly CMDLINE="console=null androidboot.hardware=qcom androidboot.memcg=1 lpm_levels.sleep_disabled=1 video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 service_locator.enable=1 swiotlb=1 androidboot.usbcontroller=a600000.dwc3 loop.max_part=7 printk.devkmsg=on firmware_class.path=/vendor/firmware_mnt/image"
-
-    case "$DEVICE_NAME" in
-        a52q)
-            BOARD_NAME="SRPTH31C002"
-            ;;
-        a72q)
-            BOARD_NAME="SRPTJ06B011"
-            ;;
-    esac
-
-    python3 "$MKBOOTIMG" \
-        --header_version "$HEADER_VERSION" \
-        --os_version "$OS_VERSION" \
-        --os_patch_level "$OS_SPL" \
-        --kernel "$KERNEL_OUT" \
-        --ramdisk "$RAMDISK" \
-        --dtb "$DTB_OUT" \
-        --pagesize "$PAGESIZE" \
-        --base "$BASE" \
-        --kernel_offset "$KERNEL_OFFSET" \
-        --ramdisk_offset "$RAMDISK_OFFSET" \
-        --second_offset "$SECOND_OFFSET" \
-        --tags_offset "$TAGS_OFFSET" \
-        --dtb_offset "$DTB_OFFSET" \
-        --board "$BOARD_NAME" \
-        --cmdline "$CMDLINE" \
-        --output "boot-${DEVICE_NAME}.img"
-}
+    # The template accepts both phones, but each ZIP has one phone's DTBO.
+    sed -i "/^device\.name2=/d; s/^device\.name1=.*/device.name1=$DEVICE_NAME/" "$stage/anykernel.sh"
+    cp "$boot_dir/Image.gz" "$stage/Image.gz"
+    cp "$boot_dir/dts/qcom/atoll-ab-idp.dtb" "$stage/dtb.img"
+    build_dtbo "$stage/dtbo.img"
+    (
+        cd "$stage"
+        zip -qr "$zip_name" anykernel.sh banner LICENSE META-INF tools \
+            Image.gz dtb.img dtbo.img
+    )
+    [ ! -e "$ROOT_DIR/$zip_name" ] || { echo "ZIP already exists: $zip_name" >&2; exit 1; }
+    mv "$stage/$zip_name" "$ROOT_DIR/$zip_name"
+    echo "AnyKernel3 ZIP: $ROOT_DIR/$zip_name"
+)
 
 export PATH="$LLVM_BIN:$PATH"
-if [ ! -f drivers/kernelsu/Kconfig ]; then
-    echo "BakaSU sources are missing; initialize the KernelSU submodule first." >&2
+if [ ! -f drivers/kernelsu/Kconfig ] || [ ! -f fs/nomount/Kconfig ]; then
+    echo "Kernel sources are missing; run git submodule update --init first." >&2
     exit 1
 fi
 mkdir -p "$OUT_DIR"
@@ -152,11 +114,6 @@ if [ -z "$DEVICE_NAME" ] || [ "$CONFIG_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-log "Beginning kernel compilation..."
-kmake -j"$(nproc)" all
-build_dtbo
-build_boot
-
-log "Build completed successfully!"
-echo "Kernel : boot-${DEVICE_NAME}.img"
-echo "DTBO   : dtbo-${DEVICE_NAME}.img"
+echo "Building kernel and device trees for $DEVICE_NAME..."
+kmake -j"$(nproc)" Image.gz dtbs
+package_ak3
