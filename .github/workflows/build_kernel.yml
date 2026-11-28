@@ -142,7 +142,7 @@ jobs:
             kernel.release-${{ matrix.target }}
 
   release:
-    if: inputs.release || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' && inputs.release
     needs: [sync, build]
     runs-on: ubuntu-latest
     permissions:
