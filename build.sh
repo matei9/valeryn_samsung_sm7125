@@ -2,21 +2,49 @@
 
 set -eu
 
+usage() {
+    echo "Usage: $0 <a52q|a72q> [--bakasu] [--menuconfig] [--config-only]"
+    echo "       $0 --regen"
+}
+
 case "${1:-}" in
     a52q|a72q)
         DEVICE_NAME="$1"
         ;;
+    --regen)
+        [ "$#" -eq 1 ] || { usage >&2; exit 1; }
+        DEVICE_NAME=
+        ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
     *)
-        echo "Usage: $0 <a52q|a72q>"
+        usage >&2
         exit 1
         ;;
 esac
+shift
 
-ROOT_DIR="$PWD"
-OUT_DIR="$ROOT_DIR/out"
+# Local configuration modes adapted from notfleshka's build.sh on baka/17.0.
+WITH_BAKASU=0
+DO_MENUCONFIG=0
+CONFIG_ONLY=0
+for arg do
+    case "$arg" in
+        --bakasu) WITH_BAKASU=1 ;;
+        --menuconfig) DO_MENUCONFIG=1 ;;
+        --config-only) CONFIG_ONLY=1 ;;
+        *) usage >&2; exit 1 ;;
+    esac
+done
+
+ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+cd "$ROOT_DIR"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 
 readonly DEFCONFIG="vendor/atoll-sec-perf_defconfig"
-readonly LLVM_BIN="$ROOT_DIR/llvm-aosp/bin"
+readonly LLVM_BIN="${LLVM_BIN:-$ROOT_DIR/llvm-aosp/bin}"
 readonly MKBOOTIMG="$ROOT_DIR/mkbootimg/mkbootimg.py"
 
 log() {
@@ -26,22 +54,28 @@ log() {
     echo "-----------------------------------------------"
 }
 
-build_kernel() {
-    log "Beginning kernel compilation..."
+kmake() {
+    make ARCH=arm64 O="$OUT_DIR" LLVM=1 "$@"
+}
 
-    export ARCH=arm64
-    export PATH="$LLVM_BIN:$PATH"
+configure_kernel() {
+    if [ -z "$DEVICE_NAME" ]; then
+        kmake "$DEFCONFIG"
+        kmake savedefconfig
+        if ! cmp -s "$OUT_DIR/defconfig" "arch/arm64/configs/$DEFCONFIG"; then
+            cp "$OUT_DIR/defconfig" "arch/arm64/configs/$DEFCONFIG"
+        fi
+        return
+    fi
 
-    mkdir -p "$OUT_DIR"
-
-    make \
-        -j"$(nproc)" \
-        ARCH=arm64 \
-        O="$OUT_DIR" \
-        LLVM=1 \
-        "$DEFCONFIG" \
-        "vendor/samsung/${DEVICE_NAME}.config" \
-        all
+    set -- "$DEFCONFIG" "vendor/samsung/${DEVICE_NAME}.config"
+    if [ "$WITH_BAKASU" -eq 1 ]; then
+        set -- "$@" kernelsu.config
+    fi
+    kmake "$@"
+    if [ "$DO_MENUCONFIG" -eq 1 ]; then
+        kmake menuconfig
+    fi
 }
 
 build_dtbo() {
@@ -113,7 +147,19 @@ build_boot() {
         --output "boot-${DEVICE_NAME}.img"
 }
 
-build_kernel
+export PATH="$LLVM_BIN:$PATH"
+if [ ! -f drivers/kernelsu/Kconfig ]; then
+    echo "BakaSU sources are missing; initialize the KernelSU submodule first." >&2
+    exit 1
+fi
+mkdir -p "$OUT_DIR"
+configure_kernel
+if [ -z "$DEVICE_NAME" ] || [ "$CONFIG_ONLY" -eq 1 ]; then
+    exit 0
+fi
+
+log "Beginning kernel compilation..."
+kmake -j"$(nproc)" all
 build_dtbo
 build_boot
 
