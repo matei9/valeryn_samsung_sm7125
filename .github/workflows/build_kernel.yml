@@ -126,14 +126,6 @@ jobs:
           rm ../llvm-aosp.tar.gz
           cd ..
 
-      - name: Download mkbootimg repo from AOSP
-        run: |
-          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg
-
-      - name: Download stock ramdisk for boot image creation
-        run: |
-          git clone --depth=1 https://github.com/frstprjkt/boot_samsung_sm7125 -b ramdisk boot
-
       - name: Build kernel
         run: |
           chmod +x build.sh
@@ -146,8 +138,7 @@ jobs:
           name: kernel-${{ matrix.target }}
           if-no-files-found: error
           path: |
-            boot-${{ matrix.target }}.img
-            dtbo-${{ matrix.target }}.img
+            ValerynKernel-${{ matrix.target }}-*.zip
             kernel.release-${{ matrix.target }}
 
   release:
@@ -196,5 +187,5 @@ jobs:
           tag_name: "BakaSU-${{ needs.sync.outputs.release_ts }}"
           target_commitish: ${{ needs.sync.outputs.source_sha }}
           name: "ValerynKernel-BakaSU-${{ needs.sync.outputs.release_ts }}"
-          files: artifacts/*.img
+          files: artifacts/*.zip
           fail_on_unmatched_files: true
