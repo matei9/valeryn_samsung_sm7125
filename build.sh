@@ -3,7 +3,7 @@
 set -eu
 
 usage() {
-    echo "Usage: $0 <a52q|a72q> [--bakasu] [--menuconfig] [--config-only]"
+    echo "Usage: $0 <a52q|a72q> [--menuconfig] [--config-only]"
     echo "       $0 --regen"
 }
 
@@ -27,12 +27,10 @@ esac
 shift
 
 # Local configuration modes adapted from notfleshka's build.sh on baka/17.0.
-WITH_BAKASU=0
 DO_MENUCONFIG=0
 CONFIG_ONLY=0
 for arg do
     case "$arg" in
-        --bakasu) WITH_BAKASU=1 ;;
         --menuconfig) DO_MENUCONFIG=1 ;;
         --config-only) CONFIG_ONLY=1 ;;
         *) usage >&2; exit 1 ;;
@@ -68,11 +66,7 @@ configure_kernel() {
         return
     fi
 
-    set -- "$DEFCONFIG" "vendor/samsung/${DEVICE_NAME}.config"
-    if [ "$WITH_BAKASU" -eq 1 ]; then
-        set -- "$@" kernelsu.config
-    fi
-    kmake "$@"
+    kmake "$DEFCONFIG" "vendor/samsung/${DEVICE_NAME}.config"
     if [ "$DO_MENUCONFIG" -eq 1 ]; then
         kmake menuconfig
     fi
