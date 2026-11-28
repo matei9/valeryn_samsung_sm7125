@@ -174,3 +174,4 @@ config NTAG_NQ
 
 source "drivers/nfc/nfc_logger/Kconfig"
 source "drivers/nfc/max32560/Kconfig"
+source "drivers/nfc/sn-nci/Kconfig"
