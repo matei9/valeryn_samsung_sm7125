@@ -607,7 +607,7 @@ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
 	kuid_t kruid, keuid, ksuid;
 
 #ifdef CONFIG_KSU_MANUAL_HOOK
-       (void)ksu_handle_setresuid(ruid, euid, suid);
+	(void)ksu_handle_setresuid(ruid, euid, suid);
 #endif
 
 	kruid = make_kuid(ns, ruid);
