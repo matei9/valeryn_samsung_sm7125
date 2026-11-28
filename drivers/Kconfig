@@ -262,8 +262,7 @@ source "drivers/spu_verify/Kconfig"
 config BAKASU
 	bool "BakaSU root support"
 	help
-	  Enable the BakaSU root manager for custom builds. Leave this off
-	  for standard builds.
+	  Enable the BakaSU root manager.
 
 if BAKASU
 source "drivers/kernelsu/Kconfig"
