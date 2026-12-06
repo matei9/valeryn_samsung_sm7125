@@ -222,3 +222,11 @@ static inline void global_filetable_delayed_print(struct mount *mnt)
 }
 
 #endif /* CONFIG_FILE_TABLE_DEBUG */
+
+/*
+ * namei.c: used by fs/open.c and friends (SUSFS open-redirect needs to
+ * resolve the rewritten struct filename). Upstream 5.x filename_lookup is
+ * non-static; 4.14 keeps it static, so un-static it here.
+ */
+int filename_lookup(int dfd, struct filename *name, unsigned flags,
+		    struct path *path, struct path *root);
