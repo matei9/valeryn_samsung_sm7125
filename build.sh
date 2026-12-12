@@ -61,6 +61,13 @@ configure_kernel() {
         kmake menuconfig
     fi
     kmake olddefconfig
+
+    # Verify that the BakaSU + SUSFS inline hook mode survived the config merge.
+    if ! grep -q "^CONFIG_KSU_SUSFS=y" "$OUT_DIR/.config"; then
+        echo "SUSFS inline hook mode is not enabled; check the defconfig and BakaSU Kconfig." >&2
+        exit 1
+    fi
+    grep -E "^CONFIG_KSU(_SUSFS.*)?=" "$OUT_DIR/.config" || true
 }
 
 build_dtbo() (
