@@ -120,7 +120,15 @@ jobs:
 
       - name: Download prebuilt Google clang
         run: |
-          wget -O llvm-aosp.tar.gz https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz
+          url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz"
+          for attempt in 1 2 3 4 5; do
+            rm -f llvm-aosp.tar.gz
+            echo "Downloading prebuilt clang (attempt $attempt)..."
+            wget -q -O llvm-aosp.tar.gz "$url" && break
+            echo "::warning::Download failed (attempt $attempt); retrying in 15s..."
+            sleep 15
+          done
+          test -s llvm-aosp.tar.gz
           mkdir llvm-aosp; cd llvm-aosp
           tar -xzf ../llvm-aosp.tar.gz
           rm ../llvm-aosp.tar.gz
